@@ -3,6 +3,7 @@ import ssl
 import httpx
 from google.genai import types
 import config as app_config
+from proxy_manager import proxy_pool
 
 try:
     import aiohttp  # noqa: F401
@@ -29,13 +30,16 @@ def should_use_priority_paygo(model_path: str) -> bool:
 def get_http_options(
     base_url: Optional[str] = None,
     timeout_ms: int = DEFAULT_TIMEOUT_MS,
+    proxy_url: Optional[str] = None,
     *,
     priority_paygo: bool = False,
 ) -> types.HttpOptions:
     """构造 google-genai HTTP 选项：长思考超时、禁静默重试、Priority PayGo 请求头、代理、自定义证书、base_url。"""
+    proxy_url = proxy_url or proxy_pool.pick()
+
     client_args = {"timeout": DEFAULT_HTTPX_TIMEOUT}
-    if app_config.PROXY_URL:
-        client_args["proxy"] = app_config.PROXY_URL
+    if proxy_url:
+        client_args["proxy"] = proxy_url
     if app_config.SSL_CERT_FILE:
         client_args["verify"] = app_config.SSL_CERT_FILE
 
@@ -43,8 +47,8 @@ def get_http_options(
         # aiohttp 模式下 async_client_args 会直接解包传给 ClientSession.request()，
         # 超时已由顶层 HttpOptions.timeout 控制，不能重复传 timeout。
         async_client_args = {}
-        if app_config.PROXY_URL:
-            async_client_args["proxy"] = app_config.PROXY_URL
+        if proxy_url:
+            async_client_args["proxy"] = proxy_url
         if app_config.SSL_CERT_FILE:
             async_client_args["ssl"] = ssl.create_default_context(cafile=app_config.SSL_CERT_FILE)
     else:

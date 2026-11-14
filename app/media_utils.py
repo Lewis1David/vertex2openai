@@ -14,6 +14,7 @@ import httpx
 from google.genai import types
 
 import config as app_config
+from proxy_manager import proxy_pool
 from runtime_state import app_state
 from signature_store import image_signature_store
 
@@ -376,7 +377,8 @@ def fetch_remote_media(
 ) -> Optional[Tuple[bytes, str]]:
     from urllib.parse import urlparse
 
-    check_host = not app_config.PROXY_URL
+    _proxy_url = proxy_pool.pick()
+    check_host = not _proxy_url
     label = "图片" if images_only else "媒体文件"
     try:
         parsed = urlparse(url)
@@ -386,8 +388,8 @@ def fetch_remote_media(
             raise ValueError("目标地址指向内网/环回/链路本地，已拒绝")
 
         client_args = {"timeout": timeout, "follow_redirects": False}
-        if app_config.PROXY_URL:
-            client_args["proxy"] = app_config.PROXY_URL
+        if _proxy_url:
+            client_args["proxy"] = _proxy_url
         if getattr(app_config, "SSL_CERT_FILE", None):
             client_args["verify"] = app_config.SSL_CERT_FILE
 
