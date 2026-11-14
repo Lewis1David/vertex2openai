@@ -22,7 +22,12 @@ from message_processing import (
     select_prefill_template as _prefill_tpl,
     format_prefill_compat_log as _prefill_log,
 )
+<<<<<<< HEAD
 from http_options import get_http_options, should_use_priority_paygo
+=======
+from http_options import get_http_options
+from key_proxy import proxy_for_record
+>>>>>>> 5de01f0 (feat(proxy): 按 Key 绑定固定出口（EXPRESS_KEY_PROXIES）)
 import model_capabilities as mc
 from runtime_state import app_state
 import config as app_config
@@ -335,6 +340,7 @@ class ExpressSDKUpstream(BaseUpstream):
             if location_override is not None
             else str(ctx["inj_settings"].get("express_location", "") or "").strip()
         )
+<<<<<<< HEAD
         model_to_call = resolve_express_model_path(
             base_model_name,
             ctx["inj_settings"],
@@ -345,6 +351,14 @@ class ExpressSDKUpstream(BaseUpstream):
         client_to_use = create_express_genai_client(
             api_key=express_api_key,
             http_options=get_http_options(priority_paygo=priority_paygo),
+=======
+        key_proxy = proxy_for_record(key_record)
+        if key_proxy and app_state.get_setting("debug_outbound", False):
+            print(f"🔀 [Key 出口] Key #{key_record.get('index', 0) + 1} → {key_proxy}")
+        client_to_use = create_express_genai_client(
+            api_key=express_api_key,
+            http_options=get_http_options(proxy_url=key_proxy),
+>>>>>>> 5de01f0 (feat(proxy): 按 Key 绑定固定出口（EXPRESS_KEY_PROXIES）)
         )
         _log_resolved_endpoint(client_to_use)
         if model_to_call != base_model_name:
@@ -358,7 +372,11 @@ class ExpressSDKUpstream(BaseUpstream):
             "fallback_client_factory": (
                 lambda: create_express_genai_client(
                     api_key=express_api_key,
+<<<<<<< HEAD
                     http_options=get_http_options(priority_paygo=False),
+=======
+                    http_options=get_http_options(proxy_url=key_proxy),
+>>>>>>> 5de01f0 (feat(proxy): 按 Key 绑定固定出口（EXPRESS_KEY_PROXIES）)
                 )
             ),
         }
