@@ -23,6 +23,7 @@ from message_processing import (
     format_prefill_compat_log as _prefill_log,
 )
 from http_options import get_http_options, should_use_priority_paygo
+from key_proxy import proxy_for_record
 import model_capabilities as mc
 from runtime_state import app_state
 import config as app_config
@@ -368,9 +369,16 @@ class ExpressSDKUpstream(BaseUpstream):
         is_pinned_path = (model_to_call != base_model_name)
         resolved_base_url = resolve_express_base_url(effective_location) if is_pinned_path else None
         priority_paygo = should_use_priority_paygo(model_to_call)
+        key_proxy = proxy_for_record(key_record)
+        if key_proxy and app_state.get_setting("debug_outbound", False):
+            print(f"🔀 [Key 出口] Key #{key_record.get('index', 0) + 1} → {key_proxy}")
         client_to_use = create_express_genai_client(
             api_key=express_api_key,
-            http_options=get_http_options(base_url=resolved_base_url, priority_paygo=priority_paygo),
+            http_options=get_http_options(
+                base_url=resolved_base_url,
+                proxy_url=key_proxy,
+                priority_paygo=priority_paygo,
+            ),
         )
         _log_resolved_endpoint(client_to_use)
         actual_endpoint = (
@@ -395,7 +403,11 @@ class ExpressSDKUpstream(BaseUpstream):
             "fallback_client_factory": (
                 lambda: create_express_genai_client(
                     api_key=express_api_key,
-                    http_options=get_http_options(base_url=None, priority_paygo=False),
+                    http_options=get_http_options(
+                        base_url=None,
+                        proxy_url=key_proxy,
+                        priority_paygo=False,
+                    ),
                 )
             ),
         }
