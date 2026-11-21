@@ -1,16 +1,17 @@
 """按 Express Key 绑定固定出口代理（可选功能）。
 
-通过环境变量 ``EXPRESS_KEY_PROXIES`` 配置，逗号分隔，顺序与控制台 Key 列表一致：
+两种配置方式，优先级从高到低：
 
-    EXPRESS_KEY_PROXIES=http://mihomo:7901,http://mihomo:7904
+1. ``$STATE_DIR/key_proxies.json`` —— 按 Project ID / Key 前缀匹配，改完即生效（推荐）
+2. 环境变量 ``EXPRESS_KEY_PROXIES`` —— 逗号分隔，顺序与控制台 Key 列表一致
 
-第 1 条 Key 走 7901，第 2 条走 7904；没有配置到的 Key（或配置为空项）回落到
-``proxy_pool.pick()``，也就是控制台「出站代理」里的设置。
+都没命中时回落到 ``proxy_pool.pick()``，也就是控制台「出站代理」里的设置。
 """
 
 from typing import Optional
 
 import config as app_config
+import key_proxy_map
 
 
 def proxy_for_index(index: int) -> Optional[str]:
@@ -26,7 +27,10 @@ def proxy_for_index(index: int) -> Optional[str]:
 
 
 def proxy_for_record(record: dict) -> Optional[str]:
-    """按 Key 记录（带 index 字段）取绑定代理。"""
+    """按 Key 记录取绑定代理：映射文件 > 环境变量下标 > None。"""
     if not isinstance(record, dict):
         return None
+    mapped = key_proxy_map.proxy_for(record)
+    if mapped:
+        return mapped
     return proxy_for_index(record.get("index", -1))
