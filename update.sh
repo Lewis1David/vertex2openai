@@ -59,6 +59,8 @@ EOF
   fi
 fi
 
+# rebase 用 HEAD 作参数可能留下游离 HEAD，接回 local
+git symbolic-ref -q HEAD >/dev/null || git switch -C local HEAD
 git config v2o.base "$(git rev-parse "$TARGET")"
 
 # 4. 构建（本机没 docker 就跳过，服务器上再跑一次即可）
