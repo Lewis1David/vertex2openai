@@ -75,3 +75,17 @@ if [ "${PUSH:-0}" = "1" ]; then
   git push --force-with-lease origin HEAD:local
   echo "✅ 已推送到 origin/local"
 fi
+
+# ---- 构建完成后自动切换容器 ----
+# 只重建 vertex2openai。切勿裸 `docker compose up -d`：
+# 同目录的 compose 里还有 caddy / mihomo / gproxy / gpt-load，会一起重建。
+COMPOSE_FILE="/root/all-in-one/docker-compose.yml"
+if [ "${SKIP_DEPLOY:-0}" = "1" ]; then
+  echo "ℹ️ SKIP_DEPLOY=1，仅构建，不重建容器"
+elif [ -f "$COMPOSE_FILE" ]; then
+  echo "🔄 使用新镜像重建 vertex2openai ..."
+  docker compose -f "$COMPOSE_FILE" up -d vertex2openai
+  echo "✅ 部署完成，当前镜像：$(docker inspect vertex2openai --format '{{.Config.Image}}')"
+else
+  echo "⚠️ 未找到 $COMPOSE_FILE，请手动执行：docker compose -f $COMPOSE_FILE up -d vertex2openai"
+fi
