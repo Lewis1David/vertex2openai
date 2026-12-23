@@ -85,7 +85,8 @@ COMPOSE_FILE="/root/all-in-one/docker-compose.yml"
 if [ "${SKIP_DEPLOY:-0}" = "1" ]; then
   echo "ℹ️ SKIP_DEPLOY=1，仅构建，不重建容器"
 elif [ -f "$COMPOSE_FILE" ]; then
-  echo "🔄 使用新镜像重建 vertex2openai ..."
+  echo "🔄 将 compose 中的镜像切换到 vertex2openai:$TAG ..."
+  sed -i -E "s|^( *image: *vertex2openai:)[^[:space:]]+|\1$TAG|" "$COMPOSE_FILE"
   docker compose -f "$COMPOSE_FILE" up -d vertex2openai
   echo "✅ 部署完成，当前镜像：$(docker inspect vertex2openai --format '{{.Config.Image}}')"
 else
