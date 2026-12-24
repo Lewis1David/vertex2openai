@@ -182,6 +182,11 @@ async def execute_unified_completion(
         from upstreams.cookie_proxy import CookieProxyUpstream
         cookie_upstream = CookieProxyUpstream()
 
+    express_key_manager = getattr(
+        getattr(getattr(fastapi_request, "app", None), "state", None),
+        "express_key_manager",
+        None,
+    )
     cookie_ready, _, cookie_pid, _, cookie_err_code, cookie_err_msg = cookie_upstream.check_cookie_ready()
     cookie_target = {
         "channel": "cookie",
@@ -237,7 +242,6 @@ async def execute_unified_completion(
                 content=create_openai_error_response(400, err_m, "invalid_request_error"),
             )
     else:
-        express_key_manager = getattr(fastapi_request.app.state, "express_key_manager", None)
         express_records = express_key_manager.get_ordered_express_records() if express_key_manager else []
         express_targets = [
             {
@@ -335,16 +339,42 @@ async def execute_unified_completion(
 
     dead_targets: set[str] = set()
     cursor = 0
+    active_express_key: Optional[str] = None
+
+    def _release_active_express_key() -> None:
+        """归还本次尝试占用的 Key；可重复调用。"""
+        nonlocal active_express_key
+        key = active_express_key
+        active_express_key = None
+        if key is not None and express_key_manager is not None:
+            express_key_manager.release(key)
+
+    def _is_express_target_busy(candidate: dict) -> bool:
+        if candidate.get("channel") != "express" or express_key_manager is None:
+            return False
+        return express_key_manager.is_busy(candidate["key_record"].get("key", ""))
+
+    def _has_live_target() -> bool:
+        return any(cand["id"] not in dead_targets for cand in base_targets)
 
     def _pick_next_target() -> Optional[dict]:
-        nonlocal cursor
+        nonlocal cursor, active_express_key
         n = len(base_targets)
         for offset in range(n):
             idx = (cursor + offset) % n
             cand = base_targets[idx]
-            if cand["id"] not in dead_targets:
-                cursor = (idx + 1) % n
-                return cand
+            if cand["id"] in dead_targets:
+                continue
+            if cand["channel"] == "express" and express_key_manager is not None:
+                candidate_key = cand["key_record"].get("key", "")
+                # 定向实测是用户明确指定某把 Key，允许它强制占用；普通轮询只取空闲 Key。
+                if not express_key_manager.try_acquire(candidate_key, force=isinstance(forced_target, dict)):
+                    continue
+                active_express_key = candidate_key
+            else:
+                active_express_key = None
+            cursor = (idx + 1) % n
+            return cand
         return None
 
     def _peek_next_target() -> Optional[dict]:
@@ -352,8 +382,11 @@ async def execute_unified_completion(
         for offset in range(n):
             idx = (cursor + offset) % n
             cand = base_targets[idx]
-            if cand["id"] not in dead_targets:
-                return cand
+            if cand["id"] in dead_targets:
+                continue
+            if _is_express_target_busy(cand):
+                continue
+            return cand
         return None
 
     async def _client_gone() -> bool:
@@ -722,6 +755,7 @@ async def execute_unified_completion(
                 manual_retries = 0
                 max_manual_retries = 20
                 while attempt <= max_retries:
+                    _release_active_express_key()
                     _consume_manual_retry()
                     if await _client_gone():
                         is_console_ab = abort_evt.is_set() or tracker.is_live_aborted()
@@ -734,6 +768,30 @@ async def execute_unified_completion(
                         return
 
                     target = _pick_next_target()
+                    if target is None and _has_live_target():
+                        # 所有可用 Key 都在处理别的请求：不把请求判死，也不并发占用同一把 Key，
+                        # 而是等待任意一把释放。真流式期间定时发 keep-alive，避免客户端超时。
+                        print(f"⏳ [密钥忙碌] 模型={request_obj.model} 的可用 Express Key 均在使用中，等待空闲 Key...")
+                        busy_hb_acc = 0.0
+                        busy_hb_step = outer_keep_alive_interval if (fake_stream_on or is_image_request) else 3.0
+                        while target is None and _has_live_target():
+                            sleep_sig = await _sleep_or_abort(0.2, allow_retry=False)
+                            if sleep_sig == "abort" or await _client_gone():
+                                is_console_ab = abort_evt.is_set() or tracker.is_live_aborted()
+                                print(f"🛑 [{'实况中止' if is_console_ab else '客户端断开'}] 等待空闲 Key 期间收到中止信号，停止调用模型 {request_obj.model}。")
+                                if is_console_ab:
+                                    _mark_console_abort_buf()
+                                tracker.finalize_cancelled(partial_output=False, by_console=is_console_ab)
+                                if is_console_ab:
+                                    yield "data: [DONE]\n\n"
+                                return
+                            busy_hb_acc += 0.2
+                            if busy_hb_acc >= busy_hb_step:
+                                busy_hb_acc = 0.0
+                                yield _make_keepalive_chunk()
+                            target = _pick_next_target()
+                        if target is not None:
+                            print(f"✅ [密钥空闲] 已取得 [{target['label']}]，继续处理模型 {request_obj.model}。")
                     if target is None:
                         break
 
@@ -1690,6 +1748,8 @@ async def execute_unified_completion(
 
                     # ---------- 1C. 统一处理流式首包前的失败与多凭证退避轮换 ----------
                     if attempt_failed:
+                        # 失败后立即释放当前 Key；退避期间其它请求可以使用它，重试时再重新竞争空闲 Key。
+                        _release_active_express_key()
                         if is_auth_or_billing:
                             dead_targets.add(target["id"])
                             tip = _emit_credential_invalid_warning(target, err_code, err_formatted)
@@ -1763,6 +1823,7 @@ async def execute_unified_completion(
                         yield "data: [DONE]\n\n"
                         return
             finally:
+                _release_active_express_key()
                 if not tracker.finalized:
                     tracker.finalize_cancelled(partial_output=any_output_yielded, by_console=tracker.is_live_aborted())
                 tracker.finish_live()
@@ -1781,6 +1842,7 @@ async def execute_unified_completion(
         manual_retries = 0
         max_manual_retries = 20
         while attempt <= max_retries:
+            _release_active_express_key()
             _consume_manual_retry()
             if await _client_gone():
                 print(f"ℹ️ [客户端断开] 非流式请求前检测到客户端已断开，停止调用模型 {request_obj.model}。")
@@ -1791,6 +1853,25 @@ async def execute_unified_completion(
                 )
 
             target = _pick_next_target()
+            if target is None and _has_live_target():
+                print(f"⏳ [密钥忙碌] 非流式模型={request_obj.model} 的可用 Express Key 均在使用中，等待空闲 Key...")
+                while target is None and _has_live_target():
+                    sleep_sig = await _sleep_or_abort(0.2, allow_retry=False)
+                    if sleep_sig == "abort" or await _client_gone():
+                        is_console_ab = abort_evt.is_set() or tracker.is_live_aborted()
+                        print(f"🛑 [{'实况中止' if is_console_ab else '客户端断开'}] 非流式等待空闲 Key 期间收到中止信号，停止调用模型 {request_obj.model}。")
+                        tracker.finalize_cancelled(partial_output=False, by_console=is_console_ab)
+                        return JSONResponse(
+                            status_code=499,
+                            content=create_openai_error_response(
+                                499,
+                                "控制台手动中止，请求已取消。" if is_console_ab else "客户端已断开连接，请求已取消。",
+                                "client_closed_request",
+                            ),
+                        )
+                    target = _pick_next_target()
+                if target is not None:
+                    print(f"✅ [密钥空闲] 已取得 [{target['label']}]，继续处理模型 {request_obj.model}。")
             if target is None:
                 break
 
@@ -2050,6 +2131,8 @@ async def execute_unified_completion(
                     is_retryable = bool(getattr(e_cookie, "is_retryable", False))
 
             # ---------- 2C. 统一处理非流式失败与多凭证退避轮换 ----------
+            # 退避期间释放当前 Key；后续重试只能重新选择空闲 Key。
+            _release_active_express_key()
             if is_auth_or_billing:
                 dead_targets.add(target["id"])
                 tip = _emit_credential_invalid_warning(target, err_code, err_formatted)
@@ -2127,6 +2210,7 @@ async def execute_unified_completion(
             content=create_openai_error_response(last_err_code, last_err_formatted[:2000], "upstream_error"),
         )
     finally:
+        _release_active_express_key()
         if not tracker.finalized:
             tracker.finalize_cancelled(partial_output=False, by_console=tracker.is_live_aborted())
         tracker.finish_live()
